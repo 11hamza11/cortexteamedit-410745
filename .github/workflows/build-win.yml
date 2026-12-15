@@ -1,0 +1,68 @@
+name: Build Lightweight Windows Installer EXE
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-win:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Project
+        uses: actions/checkout@v4
+
+      - name: Build Lightweight .NET 4.8 + WebView2 App
+        run: dotnet build CortXApp.csproj -c Release -o ./win_out --nologo
+
+      - name: Package Native Windows Setup Installer (~1.5 MB)
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "C:\ProgramData\chocolatey\bin\iscc.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (!$iscc) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (!$iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (!$iscc) {
+              $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+              if ($cmd) { $iscc = $cmd.Source }
+            }
+          }
+          if (!$iscc) { throw "ISCC.exe not found after installation." }
+          & $iscc installer.iss
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path "./installer_out/app.exe")) {
+            throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Save Lightweight Setup EXE to apk-output branch for Direct API Download
+        shell: bash
+        run: |
+          mkdir -p /tmp/win_out
+          cp ./installer_out/app.exe /tmp/win_out/app.exe
+          cd /tmp/win_out
+          git init
+          git config user.name "HTML-to-APK-Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git checkout -b apk-output
+          git add app.exe
+          git commit -m "Windows Setup EXE Build #${{ github.run_number }}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" apk-output
+
+      - name: Publish Direct Downloadable Windows EXE Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: win-build-${{ github.run_number }}
+          name: "Cortex Team Editor— V304 Windows v1.0.0 (Build #${{ github.run_number }})"
+          files: |
+            ./installer_out/app.exe
